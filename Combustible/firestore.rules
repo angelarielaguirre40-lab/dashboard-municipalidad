@@ -1,0 +1,45 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function perfil() { return get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data; }
+    function activo() { return request.auth != null && exists(/databases/$(database)/documents/usuarios/$(request.auth.uid)) && perfil().activo == true; }
+    function esAdmin() { return activo() && perfil().rol == 'admin'; }
+
+    // Cuentas: cada persona se registra sola (queda pendiente); solo un Administrador aprueba.
+    match /usuarios/{uid} {
+      allow read: if request.auth != null && (request.auth.uid == uid || esAdmin());
+      allow create: if request.auth != null && request.auth.uid == uid
+        && request.resource.data.activo == false && request.resource.data.rol == 'usuario';
+      allow update: if esAdmin();
+      allow delete: if false;
+    }
+    // Cargas de combustible: datos válidos y nunca se borran. Cada cambio deja quién y cuándo.
+    // Una carga anulada ya no se puede modificar ni reactivar.
+    match /cargas/{id} {
+      function valida(d) { return d.importe > 0 && d.litros > 0 && d.km > 0; }
+      allow read: if activo();
+      allow create: if activo() && valida(request.resource.data)
+        && request.resource.data.anulada == false
+        && request.resource.data.creadoPor == request.auth.uid;
+      allow update: if activo() && resource.data.anulada == false && valida(request.resource.data)
+        && (
+          // anular: solo cambian estos campos
+          (request.resource.data.anulada == true
+            && request.resource.data.anuladaPor == request.auth.uid
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['anulada', 'anuladaPor', 'anuladaEn']))
+          ||
+          // editar: no cambia quién la creó ni se anula de rebote
+          (request.resource.data.anulada == false
+            && request.resource.data.modificadoPor == request.auth.uid
+            && request.resource.data.diff(resource.data).affectedKeys()
+                 .hasOnly(['fecha', 'km', 'litros', 'importe', 'precioLitro', 'comprobante', 'modificadoPor', 'modificado']))
+        );
+      allow delete: if false;
+    }
+    // Resto de colecciones: solo cuentas aprobadas; nada se borra.
+    match /{coleccion}/{id} {
+      allow read, create, update: if activo() && coleccion != 'cargas' && coleccion != 'usuarios';
+      allow delete: if false;
+    }
+  }
+}
