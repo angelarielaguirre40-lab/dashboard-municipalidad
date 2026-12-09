@@ -1,0 +1,205 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function perfil() { return get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data; }
+    // Una sola lectura por operación (si la cuenta no existe, la regla falla y se deniega).
+    function activo() { return request.auth != null && perfil().activo == true; }
+    function esAdmin() { return activo() && perfil().rol == 'admin'; }
+    // Todo alta nace vigente y a nombre de quien la crea.
+    function anuladaFalsaYAutor() { return request.resource.data.anulada == false && request.resource.data.creadoPor == request.auth.uid; }
+
+    // Cuentas: cada persona se registra sola (queda pendiente); solo un Administrador aprueba.
+    match /usuarios/{uid} {
+      allow read: if request.auth != null && (request.auth.uid == uid || esAdmin());
+      allow create: if request.auth != null && request.auth.uid == uid
+        && request.resource.data.activo == false && request.resource.data.rol == 'usuario';
+      allow update: if esAdmin();
+      allow delete: if false;
+    }
+
+    // Cargas de combustible: importe, litros y km mayores a cero. Se editan o se anulan; nunca se borran.
+    match /cargas/{id} {
+      allow read: if activo();
+      allow create: if activo() && anuladaFalsaYAutor()
+        && (request.resource.data.importe > 0 && request.resource.data.litros > 0 && request.resource.data.km > 0);
+      allow update: if activo() && resource.data.anulada == false
+        && (
+          (request.resource.data.anulada == true
+            && request.resource.data.anuladaPor == request.auth.uid
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['anulada', 'anuladaPor', 'anuladaEn']))
+          ||
+          (request.resource.data.anulada == false
+            && request.resource.data.modificadoPor == request.auth.uid
+            && request.resource.data.diff(resource.data).affectedKeys()
+                 .hasOnly(['fecha', 'km', 'litros', 'importe', 'precioLitro', 'comprobante', 'modificadoPor', 'modificado'])
+            && (request.resource.data.importe > 0 && request.resource.data.litros > 0 && request.resource.data.km > 0))
+        );
+      allow delete: if false;
+    }
+
+    // Viajes: si hay km inicial y final, el final no puede ser menor.
+    match /viajes/{id} {
+      allow read: if activo();
+      allow create: if activo() && anuladaFalsaYAutor()
+        && ((request.resource.data.kmIni == null || request.resource.data.kmIni >= 0) && (request.resource.data.kmFin == null || request.resource.data.kmFin >= 0) && (request.resource.data.kmIni == null || request.resource.data.kmFin == null || request.resource.data.kmFin >= request.resource.data.kmIni));
+      allow update: if activo() && resource.data.anulada == false
+        && (
+          (request.resource.data.anulada == true
+            && request.resource.data.anuladaPor == request.auth.uid
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['anulada', 'anuladaPor', 'anuladaEn']))
+          ||
+          (request.resource.data.anulada == false
+            && request.resource.data.modificadoPor == request.auth.uid
+            && request.resource.data.diff(resource.data).affectedKeys()
+                 .hasOnly(['fecha', 'unidad', 'conductor', 'dependencia', 'motivo', 'origen', 'destino', 'kmIni', 'kmFin', 'horaSalida', 'horaRegreso', 'estado', 'programado', 'observaciones', 'modificadoPor', 'modificado'])
+            && ((request.resource.data.kmIni == null || request.resource.data.kmIni >= 0) && (request.resource.data.kmFin == null || request.resource.data.kmFin >= 0) && (request.resource.data.kmIni == null || request.resource.data.kmFin == null || request.resource.data.kmFin >= request.resource.data.kmIni)))
+        );
+      allow delete: if false;
+    }
+
+    // Mantenimientos: el costo, si existe, no es negativo.
+    match /mantenimientos/{id} {
+      allow read: if activo();
+      allow create: if activo() && anuladaFalsaYAutor()
+        && (request.resource.data.costo == null || request.resource.data.costo >= 0);
+      allow update: if activo() && resource.data.anulada == false
+        && (
+          (request.resource.data.anulada == true
+            && request.resource.data.anuladaPor == request.auth.uid
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['anulada', 'anuladaPor', 'anuladaEn']))
+          ||
+          (request.resource.data.anulada == false
+            && request.resource.data.modificadoPor == request.auth.uid
+            && request.resource.data.diff(resource.data).affectedKeys()
+                 .hasOnly(['tipo', 'unidad', 'planId', 'sistema', 'estado', 'fechaSolicitud', 'fechaProgramada', 'fechaInicio', 'fechaFin', 'repuestos', 'costo', 'encargado', 'descripcion', 'observaciones', 'modificadoPor', 'modificado'])
+            && (request.resource.data.costo == null || request.resource.data.costo >= 0))
+        );
+      allow delete: if false;
+    }
+
+    // Planes de mantenimiento preventivo (por tiempo).
+    match /planes/{id} {
+      allow read: if activo();
+      allow create: if activo() && anuladaFalsaYAutor()
+        && (request.resource.data.intervaloDias >= 1);
+      allow update: if activo() && resource.data.anulada == false
+        && (
+          (request.resource.data.anulada == true
+            && request.resource.data.anuladaPor == request.auth.uid
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['anulada', 'anuladaPor', 'anuladaEn']))
+          ||
+          (request.resource.data.anulada == false
+            && request.resource.data.modificadoPor == request.auth.uid
+            && request.resource.data.diff(resource.data).affectedKeys()
+                 .hasOnly(['descripcion', 'unidad', 'intervaloDias', 'fechaInicio', 'modificadoPor', 'modificado'])
+            && (request.resource.data.intervaloDias >= 1))
+        );
+      allow delete: if false;
+    }
+
+    // Productos del depósito: mínimo, máximo y precio coherentes.
+    match /productos/{id} {
+      allow read: if activo();
+      allow create: if activo() && anuladaFalsaYAutor()
+        && (request.resource.data.minimo >= 0 && (request.resource.data.maximo == null || request.resource.data.maximo >= request.resource.data.minimo) && (request.resource.data.precio == null || request.resource.data.precio >= 0));
+      allow update: if activo() && resource.data.anulada == false
+        && (
+          (request.resource.data.anulada == true
+            && request.resource.data.anuladaPor == request.auth.uid
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['anulada', 'anuladaPor', 'anuladaEn']))
+          ||
+          (request.resource.data.anulada == false
+            && request.resource.data.modificadoPor == request.auth.uid
+            && request.resource.data.diff(resource.data).affectedKeys()
+                 .hasOnly(['codigo', 'nombre', 'categoria', 'unidad', 'minimo', 'maximo', 'ubicacion', 'precio', 'descripcion', 'modificadoPor', 'modificado'])
+            && (request.resource.data.minimo >= 0 && (request.resource.data.maximo == null || request.resource.data.maximo >= request.resource.data.minimo) && (request.resource.data.precio == null || request.resource.data.precio >= 0)))
+        );
+      allow delete: if false;
+    }
+
+    // Movimientos de inventario: no se editan, solo se anulan. El stock negativo requiere autorización de un Administrador.
+    match /movimientos/{id} {
+      allow read: if activo();
+      allow create: if activo() && anuladaFalsaYAutor()
+        && (request.resource.data.cantidad != 0 && request.resource.data.tipo in ['Entrada', 'Salida', 'Ajuste', 'Transferencia', 'Reposición'] && (request.resource.data.tipo == 'Ajuste' || request.resource.data.cantidad > 0) && (request.resource.data.get('autorizadoNegativo', false) == false || esAdmin()));
+      allow update: if activo() && resource.data.anulada == false
+        && (request.resource.data.anulada == true
+            && request.resource.data.anuladaPor == request.auth.uid
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['anulada', 'anuladaPor', 'anuladaEn']));
+      allow delete: if false;
+    }
+
+    // Conteos físicos semanales: no se editan, solo se anulan.
+    match /conteos/{id} {
+      allow read: if activo();
+      allow create: if activo() && anuladaFalsaYAutor()
+        && (request.resource.data.items.size() > 0);
+      allow update: if activo() && resource.data.anulada == false
+        && (request.resource.data.anulada == true
+            && request.resource.data.anuladaPor == request.auth.uid
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['anulada', 'anuladaPor', 'anuladaEn']));
+      allow delete: if false;
+    }
+
+    // Distribuciones: solo se editan mientras estén Pendientes o En preparación; entregadas solo se anulan.
+    match /distribuciones/{id} {
+      allow read: if activo();
+      allow create: if activo() && anuladaFalsaYAutor()
+        && (request.resource.data.items.size() > 0 && request.resource.data.estado in ['Pendiente', 'En preparación', 'Entregada', 'Cancelada'] && (request.resource.data.get('autorizadoNegativo', false) == false || esAdmin()));
+      allow update: if activo() && resource.data.anulada == false
+        && (
+          (request.resource.data.anulada == true
+            && request.resource.data.anuladaPor == request.auth.uid
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['anulada', 'anuladaPor', 'anuladaEn']))
+          ||
+          (request.resource.data.anulada == false
+            && request.resource.data.modificadoPor == request.auth.uid
+            && request.resource.data.diff(resource.data).affectedKeys()
+                 .hasOnly(['dependencia', 'solicitudId', 'fechaSolicitud', 'fechaComprometida', 'fechaEntrega', 'estado', 'items', 'recibidoPor', 'firma', 'firmaHora', 'observaciones', 'autorizadoNegativo', 'modificadoPor', 'modificado'])
+            && resource.data.estado in ['Pendiente', 'En preparación']
+            && (request.resource.data.items.size() > 0 && request.resource.data.estado in ['Pendiente', 'En preparación', 'Entregada', 'Cancelada'] && (request.resource.data.get('autorizadoNegativo', false) == false || esAdmin())))
+        );
+      allow delete: if false;
+    }
+
+    // Solicitudes de otras dependencias, con historial de seguimiento.
+    match /solicitudes/{id} {
+      allow read: if activo();
+      allow create: if activo() && anuladaFalsaYAutor()
+        && (request.resource.data.estado in ['Recibida', 'En evaluación', 'Aprobada', 'En proceso', 'Pendiente', 'Resuelta', 'Rechazada']);
+      allow update: if activo() && resource.data.anulada == false
+        && (
+          (request.resource.data.anulada == true
+            && request.resource.data.anuladaPor == request.auth.uid
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['anulada', 'anuladaPor', 'anuladaEn']))
+          ||
+          (request.resource.data.anulada == false
+            && request.resource.data.modificadoPor == request.auth.uid
+            && request.resource.data.diff(resource.data).affectedKeys()
+                 .hasOnly(['dependencia', 'fechaRecepcion', 'tipo', 'descripcion', 'prioridad', 'estado', 'encargado', 'fechaLimite', 'fechaPrimeraRespuesta', 'fechaResolucion', 'observaciones', 'historial', 'modificadoPor', 'modificado'])
+            && (request.resource.data.estado in ['Recibida', 'En evaluación', 'Aprobada', 'En proceso', 'Pendiente', 'Resuelta', 'Rechazada']))
+        );
+      allow delete: if false;
+    }
+
+    // Sueldo del conductor: un documento por mes (el id es AAAA-MM).
+    match /sueldos/{mes} {
+      allow read: if activo();
+      allow create, update: if activo() && request.resource.data.monto >= 0 && request.resource.data.mes == mes;
+      allow delete: if false;
+    }
+    // Metas (cualquier usuario puede editarlas y validarlas) y ponderaciones del ICGL (solo Administrador).
+    match /configuracion/{docId} {
+      allow read: if activo();
+      allow create, update: if (docId == 'metas' && activo()) || (docId == 'ponderaciones' && esAdmin());
+      allow delete: if false;
+    }
+    // Historial de cambios de sueldos, metas y ponderaciones: solo se agrega.
+    match /cambios/{id} {
+      allow read: if activo();
+      allow create: if activo() && request.resource.data.por == request.auth.uid;
+      allow update, delete: if false;
+    }
+    // Cualquier otra colección queda cerrada.
+  }
+}
