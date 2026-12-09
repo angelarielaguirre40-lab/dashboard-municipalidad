@@ -1,0 +1,12 @@
+# The app lives in a subfolder, so Netlify must build from there.
+# Without this, Netlify publishes the repo root (which has no index.html)
+# and every URL returns "Page not found".
+[build]
+  base = "Combustible"
+  command = "npm install && npm run build"
+  publish = "dist"
+
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200
