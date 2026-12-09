@@ -1,0 +1,30 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function perfil() { return get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data; }
+    function activo() { return request.auth != null && exists(/databases/$(database)/documents/usuarios/$(request.auth.uid)) && perfil().activo == true; }
+    function esAdmin() { return activo() && perfil().rol == 'admin'; }
+
+    // Cuentas: cada persona se registra sola (queda pendiente); solo un Administrador aprueba.
+    match /usuarios/{uid} {
+      allow read: if request.auth != null && (request.auth.uid == uid || esAdmin());
+      allow create: if request.auth != null && request.auth.uid == uid
+        && request.resource.data.activo == false && request.resource.data.rol == 'usuario';
+      allow update: if esAdmin();
+      allow delete: if false;
+    }
+    // Cargas de combustible: importe positivo y kilometraje válido. Nunca se borran (se anulan).
+    match /cargas/{id} {
+      allow read: if activo();
+      allow create, update: if activo()
+        && request.resource.data.importe > 0
+        && request.resource.data.km >= 0;
+      allow delete: if false;
+    }
+    // Resto de colecciones: solo cuentas aprobadas; nada se borra.
+    match /{coleccion}/{id} {
+      allow read, create, update: if activo() && coleccion != 'cargas' && coleccion != 'usuarios';
+      allow delete: if false;
+    }
+  }
+}
